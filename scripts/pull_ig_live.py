@@ -22,10 +22,21 @@ API = "https://graph.facebook.com/v21.0"
 ACCOUNTS = {  # username -> Instagram business account id. Add accounts here deliberately.
     "thatcloudstudio": "17841445170265029",
     "thatreasoningshow": "17841429023533310",
+    # 2026-11-29: @thatnimbusstudio, @thatstratusstudio and @thatcloud2 were not
+    # reachable with ig_owner_long_token (Graph 100/33 on profile, insights and media).
+    # Do not add business_discovery IDs until this token can load those objects.
 }
-ACCOUNT_METRICS = ["reach", "views", "impressions", "profile_views", "accounts_engaged",
+ACCOUNT_METRICS = ["reach", "views", "profile_views", "accounts_engaged",
                    "total_interactions", "likes", "comments", "saves", "shares",
-                   "follows_and_unfollows"]
+                   "follows_and_unfollows"]  # impressions is not valid on v21
+# Geography (separate from 28/30-day totals). v20+ rejects last_30_days for
+# engaged/reached audience demographics; this_month works for all three metrics.
+GEO_TIMEFRAME = "this_month"
+GEO_METRICS = {
+    "engaged_audience_demographics": "engaged",
+    "reached_audience_demographics": "reached",
+    "follower_demographics": "followers",
+}
 MEDIA_METRICS = ["views", "reach", "saved", "shares", "total_interactions", "plays"]
 DAYS = 28
 DAYS_HEADLINE = 30  # Graph API max: since..until may span at most 30 days (2,592,000 s); this matches the app's "last 30 days" most closely
@@ -108,6 +119,31 @@ def account_insights(ig, since, until):
     return out, failed
 
 
+
+def audience_geography(ig):
+    """Country and city breakdowns for this_month. Returns (data, failed)."""
+    out, failed = {"timeframe": GEO_TIMEFRAME}, {}
+    for metric, key in GEO_METRICS.items():
+        bucket = {}
+        for breakdown in ("country", "city"):
+            params = {"metric": metric, "period": "lifetime", "metric_type": "total_value",
+                      "timeframe": GEO_TIMEFRAME, "breakdown": breakdown}
+            d, err = get(f"{ig}/insights", params)
+            if err:
+                failed[f"{key}_{breakdown}"] = err
+                continue
+            items = d.get("data") or []
+            v = value_of(items[0]) if items else None
+            if isinstance(v, dict):
+                bucket[breakdown] = {k: val for k, val in v.items() if k != "total"}
+            elif v is None:
+                failed[f"{key}_{breakdown}"] = "no value returned"
+            else:
+                bucket[breakdown] = v
+        out[key] = bucket
+    return out, failed
+
+
 def media_insights(m):
     kind = m.get("media_product_type")
     metrics = [x for x in MEDIA_METRICS if not (x == "plays")]  # plays is deprecated in v21+; tried only on failure
@@ -154,6 +190,8 @@ def main():
         acct["insights_28d"] = ins; acct["errors"]["insights_28d"] = ifail
         ins30, ifail30 = account_insights(ig, until - 2592000, until)
         acct["insights_30d"] = ins30; acct["errors"]["insights_30d"] = ifail30
+        geo, gfail = audience_geography(ig)
+        acct["demographics"] = geo; acct["errors"]["demographics"] = gfail
         media, url = [], f"{ig}/media"
         params = {"fields": "id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count", "limit": 100}
         while url:
@@ -199,7 +237,8 @@ def main():
     for a in out["accounts"]:
         print(f"{a['username']}: followers={a['profile'].get('followers_count')} posts={a['profile'].get('media_count')} "
               f"pulled={a['media_pulled']} insights={a['insights_28d']} failed={list(a['errors']['insights_28d'])} "
-              f"media_fail={ {k: v['posts'] for k, v in a['media_insight_failures'].items()} }", file=sys.stderr)
+              f"media_fail={ {k: v['posts'] for k, v in a['media_insight_failures'].items()} } "
+              f"geo_fail={list(a['errors'].get('demographics') or {})}", file=sys.stderr)
 
 
 if __name__ == "__main__":
